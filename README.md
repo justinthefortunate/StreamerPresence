@@ -6,31 +6,31 @@ Streamer Presence is a small Windows desktop utility for Streamlabs Desktop. It 
 
 ## FEATURES
 
-✨Automatic BRB switching✨  
+✨Automatic BRB switching  
 Switches to your BRB scene when you leave the camera and restores your previous scene when you return.  
 
-✨Automatic microphone control✨  
+✨Automatic microphone control  
 Mutes your microphone while you're away and preserves your previous mute state.  
 
-✨Local AI person detection✨  
+✨Local AI person detection  
 Runs entirely on your CPU without a dedicated GPU, cloud services or subscriptions.  
 
-✨Privacy focused✨  
+✨Privacy focused  
 No video or audio recording, uploads or analytics.  
 
-✨Customizable detection✨  
+✨Customizable detection  
 Adjustable absence and return delays, sensitivity, detection rate and live preview.  
 
-✨Automatic recovery✨  
+✨Automatic recovery  
 Monitors camera and Streamlabs connectivity and attempts safe recovery from interruptions.  
 
-✨Flexible automation✨  
+✨Flexible automation  
 Scene exclusions, manual override protection and an optional global pause/resume hotkey.  
 
-✨Set it and forget it✨  
+✨Set it and forget it  
 Remembers your settings, starts with Windows, runs quietly in the system tray and checks for updates.  
 
-✨Free and open source✨  
+✨Free and open source  
 MIT-licensed with no paid features.  
 
 ## Requirements
