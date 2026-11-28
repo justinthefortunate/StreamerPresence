@@ -1,4 +1,4 @@
-# Streamer Presence
+# Streamer Presence 👨‍💻
 
 Streamer Presence is a small Windows desktop utility for Streamlabs Desktop. It uses local person detection to switch to a BRB scene and mute your selected microphone when you leave the camera, then restores the previous scene and microphone state when you return.
 
