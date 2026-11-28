@@ -1,0 +1,1 @@
+4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186  models/object_detection_nanodet_2022nov.onnx

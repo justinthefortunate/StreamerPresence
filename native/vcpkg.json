@@ -1,0 +1,5 @@
+{
+  "name": "stream-presence",
+  "version-string": "0.1.0-native-candidate",
+  "dependencies": ["boost-asio", "boost-json", "wxwidgets", {"name":"opencv4", "features":["dnn"]}]
+}
