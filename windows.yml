@@ -1,0 +1,188 @@
+name: Streamer Presence native Windows release candidate
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/**'
+      - 'packaging/**'
+      - '.github/workflows/windows.yml'
+      - VERSION
+      - THIRD_PARTY_NOTICES.md
+      - LICENSE
+      - 'docs/**'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify model and generate application version
+        shell: pwsh
+        run: |
+          $model = 'native/models/object_detection_nanodet_2022nov.onnx'
+          $expected = '4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186'
+          if ((Get-FileHash $model -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Unexpected model hash' }
+          if (!(Test-Path native/models/LICENSE-NANODET.txt)) { throw 'Missing model license' }
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          @('#pragma once',('#define SP_VERSION "' + $version + '"')) | Set-Content native/src/update_version.hpp -Encoding utf8NoBOM
+      - name: Report dependency toolchain revision
+        shell: pwsh
+        run: |
+          $revision = git -C "$env:VCPKG_INSTALLATION_ROOT" rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Could not identify vcpkg revision' }
+          $reviewed = 'a954e2f0aac7d731cae54c20c8dff61f0624e054'
+          if ($revision -ne $reviewed) { throw "Dependency toolchain changed ($revision). Review and update the pinned release revision before building." }
+          Write-Host "VCPKG_REVISION=$revision"
+          "VCPKG_REVISION=$revision" >> $env:GITHUB_ENV
+      - name: Prepare dependency cache
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'stream-presence-vcpkg-cache'
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> $env:GITHUB_ENV
+      - uses: actions/cache/restore@v4
+        id: vcpkg-cache
+        with:
+          path: ${{ runner.temp }}/stream-presence-vcpkg-cache
+          key: stream-presence-vcpkg-v2-windows-2022-x64-static-${{ env.VCPKG_REVISION }}-${{ hashFiles('native/vcpkg.json') }}
+          restore-keys: |
+            stream-presence-vcpkg-v1-windows-2022-x64-static-${{ hashFiles('native/vcpkg.json') }}
+      - name: Configure native application
+        shell: pwsh
+        run: |
+          cmake -S native -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DSP_BUILD_GUI=ON -DSP_BUILD_DETECTOR=ON
+      - uses: actions/cache/save@v4
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/stream-presence-vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+      - name: Compile
+        run: cmake --build build --config Release --parallel 2
+      - name: Regression tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package portable GUI candidate
+        run: cmake --install build --config Release --prefix package
+      - name: Collect dependency notices
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/licenses | Out-Null
+          Get-ChildItem build/vcpkg_installed/x64-windows-static/share -Directory | ForEach-Object {
+            $notice = Join-Path $_.FullName 'copyright'
+            if (Test-Path $notice) { Copy-Item $notice "package/licenses/$($_.Name).txt" }
+          }
+      - name: Review actual installed dependency packages
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force review | Out-Null
+          $statusPath = 'build/vcpkg_installed/vcpkg/status'
+          Copy-Item $statusPath review/vcpkg-status.txt
+          $packages = (Get-Content $statusPath -Raw) -split '(?:\r?\n){2,}' | ForEach-Object {
+            if ($_ -match '(?m)^Architecture: x64-windows-static\r?$' -and $_ -notmatch '(?m)^Feature:' -and $_ -match '(?m)^Package: ([a-z0-9-]+)\r?$') { $Matches[1] }
+          } | Sort-Object -Unique
+          if (!$packages -or $packages.Count -lt 4) { throw 'Dependency package inventory missing' }
+          $packages | Set-Content review/package-names.txt
+          $missing = @()
+          $exempt = @()
+          foreach ($pkg in $packages) {
+            $notice = "build/vcpkg_installed/x64-windows-static/share/$pkg/copyright"
+            if (!(Test-Path $notice)) {
+              if ($pkg -eq 'boost-uninstall') {
+                $port = Join-Path $env:VCPKG_INSTALLATION_ROOT 'ports/boost-uninstall/portfile.cmake'
+                $manifest = Get-Content (Join-Path $env:VCPKG_INSTALLATION_ROOT 'ports/boost-uninstall/vcpkg.json') -Raw | ConvertFrom-Json
+                if ($manifest.version -ne '1.92.0' -or !(Select-String -LiteralPath $port -Pattern 'set\(VCPKG_POLICY_EMPTY_PACKAGE enabled\)' -Quiet)) { throw 'Unreviewed boost-uninstall port' }
+                $exempt += $pkg
+              } else { $missing += $pkg }
+            }
+            else { Copy-Item $notice "package/licenses/$pkg.txt" -Force }
+          }
+          if ($missing.Count) {
+            $missing | Set-Content review/missing-notices.txt
+            throw ("Unexpected missing copyright files: " + ($missing -join ', '))
+          } else {
+            'All redistributable target packages have copyright files.' | Set-Content review/missing-notices.txt
+            if ($exempt.Count) { ('Reviewed build-only exception: ' + ($exempt -join ', ')) | Add-Content review/missing-notices.txt }
+          }
+          Get-Content review/missing-notices.txt
+          Copy-Item THIRD_PARTY_NOTICES.md package/licenses/
+          Copy-Item docs/dependency-audit.md package/licenses/
+          $inno = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6'
+          $innoLicense = Join-Path $inno 'license.txt'
+          if (!(Test-Path $innoLicense)) { throw 'Inno Setup license not found; inspect installed compiler' }
+          Copy-Item $innoLicense package/licenses/InnoSetup.txt
+          (Get-Item (Join-Path $inno 'ISCC.exe')).VersionInfo.ProductVersion | Set-Content review/inno-version.txt
+          if (!(Test-Path LICENSE)) { throw 'Missing project MIT license' }
+          Copy-Item LICENSE package/licenses/StreamerPresence.txt
+          Copy-Item package/licenses review/licenses -Recurse
+          Copy-Item native/models/LICENSE-NANODET.txt review/
+          $env:VCPKG_REVISION | Set-Content review/vcpkg-commit.txt
+      - name: Launch packaged GUI and CPU model smoke test
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path package/StreamerPresence.exe).Path
+          $cwd = (Resolve-Path package).Path
+          $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -WorkingDirectory $cwd -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'Packaged GUI smoke test timed out' }
+          $p.Refresh()
+          $log = Join-Path $cwd 'stream-presence-smoke.log'
+          if (Test-Path $log) { Get-Content $log } else { throw 'Smoke test did not create a report' }
+          if ($p.ExitCode -ne 0 -or -not (Select-String -Path $log -Pattern '^PASS GUI construction and packaged CPU inference' -Quiet)) { throw 'Packaged executable smoke test failed' }
+          Remove-Item $log
+      - name: Build per-user Windows installer
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) { throw 'Inno Setup compiler not found' }
+          & $iscc "/DMyAppVersion=$version" "/O$PWD\installer" "packaging\StreamerPresence.iss"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+      - name: Smoke test clean installer
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'StreamerPresenceInstallTest'
+          $installer = (Resolve-Path installer/StreamerPresence-Setup-x64.exe).Path
+          $p = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$target`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          $exe = Join-Path $target 'StreamerPresence.exe'
+          if (!(Test-Path $exe)) { throw 'Installed executable missing' }
+          foreach ($dir in @('licenses','models')) {
+            $source = Join-Path (Resolve-Path package).Path $dir
+            Get-ChildItem $source -File -Recurse | ForEach-Object {
+              $rel = $_.FullName.Substring($source.Length + 1)
+              $installed = Join-Path (Join-Path $target $dir) $rel
+              if (!(Test-Path -LiteralPath $installed) -or (Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $_.FullName).Hash) { throw "Installed file missing or changed: $dir/$rel" }
+            }
+          }
+          Write-Host 'PASS installed notices and detector files match package'
+          $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -WorkingDirectory $target -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'Installed GUI smoke test timed out' }
+          $p.Refresh()
+          $log = Join-Path $target 'stream-presence-smoke.log'
+          if (Test-Path $log) { Get-Content $log } else { throw 'Installed GUI smoke report missing' }
+          if ($p.ExitCode -ne 0 -or -not (Select-String -Path $log -Pattern '^PASS GUI construction and packaged CPU inference' -Quiet)) { throw 'Installed executable smoke test failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamerPresence-Windows-x64-installer
+          path: installer/StreamerPresence-Setup-x64.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamerPresence-Windows-x64-candidate
+          path: package/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamerPresence-dependency-review
+          path: review/
+          if-no-files-found: error
+      - name: Prepare clean source export without Git history
+        shell: pwsh
+        run: |
+          git archive --format=zip --output=StreamerPresence-source-review.zip HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Source export failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamerPresence-clean-source-review
+          path: StreamerPresence-source-review.zip
+          if-no-files-found: error
