@@ -6,8 +6,8 @@ Streamer Presence is a small Windows desktop utility for Streamlabs Desktop. It 
 
 ## FEATURES
 
-✨Automatic BRB switching   
-✨Automatic microphone control  
+✨Automatic scene switching   
+✨Automatic microphone muting  
 ✨Local AI person detection    
 ✨Privacy focused  
 ✨Customizable detection  
